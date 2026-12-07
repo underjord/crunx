@@ -29,7 +29,9 @@ defmodule Crunx.Cgroup do
     end
   end
 
-  @doc "Controllers available at the root, like `[\"cpu\", \"memory\", \"pids\"]`."
+  @doc """
+  Controllers available at the root, like `["cpu", "memory", "pids"]`.
+  """
   @spec controllers() :: [String.t()]
   def controllers(), do: read_words(Path.join(@root, "cgroup.controllers"))
 
@@ -109,8 +111,11 @@ defmodule Crunx.Cgroup do
 
     for controller <- available -- enabled do
       case File.write(Path.join(dir, "cgroup.subtree_control"), "+" <> controller) do
-        :ok -> :ok
-        {:error, reason} -> Logger.debug("crunx: can't delegate #{controller} in #{dir}: #{reason}")
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.debug("crunx: can't delegate #{controller} in #{dir}: #{reason}")
       end
     end
 
@@ -165,18 +170,15 @@ defmodule Crunx.Cgroup do
 
   defp parse(_file, data) do
     case Integer.parse(data) do
-      {int, ""} ->
-        int
+      {int, ""} -> int
+      _ -> data |> String.split("\n", trim: true) |> Map.new(&parse_keyed_line/1)
+    end
+  end
 
-      _ ->
-        data
-        |> String.split("\n", trim: true)
-        |> Map.new(fn line ->
-          case String.split(line, " ", parts: 2) do
-            [key, value] -> {key, int_or_string(value)}
-            [key] -> {key, nil}
-          end
-        end)
+  defp parse_keyed_line(line) do
+    case String.split(line, " ", parts: 2) do
+      [key, value] -> {key, int_or_string(value)}
+      [key] -> {key, nil}
     end
   end
 

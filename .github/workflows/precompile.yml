@@ -1,0 +1,43 @@
+name: precompile
+
+# Builds the static crun for every supported target and attaches the
+# archives to the GitHub release that elixir_make downloads from.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  precompile:
+    runs-on: ubuntu-24.04
+    env:
+      ELIXIR_MAKE_CACHE_DIR: ${{ github.workspace }}/cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - name: Install compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config python3 curl xz-utils \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            gcc-riscv64-linux-gnu g++-riscv64-linux-gnu
+      - name: Precompile
+        run: scripts/precompile.sh
+      - name: Check the executables
+        run: |
+          mkdir check
+          for archive in cache/crunx-port-*.tar.gz; do
+            tar -xzf "$archive" -C check
+            file check/crun | tee /dev/stderr | grep -q "statically linked"
+          done
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: cache/crunx-port-*.tar.gz

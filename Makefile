@@ -34,7 +34,10 @@ calling_from_make:
 	mix compile
 endif
 
-CC ?= cc
+# cc_precompiler can leave CC set but empty
+ifeq ($(strip $(CC)),)
+CC = cc
+endif
 HOST_CC ?= cc
 TRIPLE := $(shell $(CC) -dumpmachine 2>/dev/null)
 HOST_TRIPLE := $(shell $(HOST_CC) -dumpmachine 2>/dev/null)
@@ -66,6 +69,11 @@ CRUN = $(PRIV)/crun
 
 .PHONY: all clean
 .NOTPARALLEL:
+
+# make V=1 shows the commands
+ifndef V
+.SILENT:
+endif
 
 all: $(CRUN)
 
@@ -125,6 +133,7 @@ $(SYSROOT)/lib/libcap.a: $(DL)/libcap-$(LIBCAP_VERSION).tar.xz | $(BUILD)
 	$(MAKE) -C $(BUILD)/libcap-$(LIBCAP_VERSION)/libcap \
 	  CC="$(CC)" AR="$(AR)" RANLIB="$(RANLIB)" OBJCOPY="$(OBJCOPY)" BUILD_CC="$(HOST_CC)" \
 	  COPTS="$(DEP_CFLAGS)" SHARED=no PTHREADS=no \
+	  BUILD_CFLAGS="-O2" BUILD_LDFLAGS="" \
 	  prefix=$(SYSROOT) lib=lib install-static >$(BUILD)/libcap.log 2>&1 \
 	  || { cat $(BUILD)/libcap.log; exit 1; }
 

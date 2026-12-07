@@ -39,7 +39,12 @@ defmodule Crunx.Spec do
 
   @type namespace() :: :pid | :network | :mount | :ipc | :uts | :user | :cgroup | :time
   @type hook_stage() ::
-          :prestart | :create_runtime | :create_container | :start_container | :poststart | :poststop
+          :prestart
+          | :create_runtime
+          | :create_container
+          | :start_container
+          | :poststart
+          | :poststop
 
   @oci_version "1.0.2"
 
@@ -435,7 +440,8 @@ defmodule Crunx.Spec do
 
   @doc "Replace the list of paths that are masked (made unreadable) in the container."
   @spec masked_paths(t(), [String.t()]) :: t()
-  def masked_paths(spec, paths) when is_list(paths), do: put(spec, ["linux", "maskedPaths"], paths)
+  def masked_paths(spec, paths) when is_list(paths),
+    do: put(spec, ["linux", "maskedPaths"], paths)
 
   @doc "Replace the list of paths that are remounted read-only in the container."
   @spec readonly_paths(t(), [String.t()]) :: t()
@@ -543,7 +549,11 @@ defmodule Crunx.Spec do
     }
 
     spec
-    |> update(["linux", "devices"], [], &(Enum.reject(&1, fn d -> d["path"] == path end) ++ [node]))
+    |> update(
+      ["linux", "devices"],
+      [],
+      &(Enum.reject(&1, fn d -> d["path"] == path end) ++ [node])
+    )
     |> update(["linux", "resources", "devices"], [], &(&1 ++ [rule]))
   end
 
@@ -725,8 +735,14 @@ defmodule Crunx.Spec do
       [
         check(is_binary(spec["ociVersion"]), "ociVersion is missing"),
         check(is_binary(get(spec, ["root", "path"])), "root.path is missing"),
-        check(valid_args?(get(spec, ["process", "args"])), "process.args must be a non-empty list of strings"),
-        check(match?("/" <> _, get(spec, ["process", "cwd"], "/")), "process.cwd must be absolute"),
+        check(
+          valid_args?(get(spec, ["process", "args"])),
+          "process.args must be a non-empty list of strings"
+        ),
+        check(
+          match?("/" <> _, get(spec, ["process", "cwd"], "/")),
+          "process.cwd must be absolute"
+        ),
         check(
           get(spec, ["hostname"]) == nil or "uts" in namespace_types(spec),
           "hostname requires the uts namespace"

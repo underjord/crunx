@@ -187,24 +187,37 @@ defmodule Crunx.Runtime do
     validate_id!(id)
     {output, opts} = Keyword.pop(opts, :output, "/dev/null")
     File.mkdir_p!(rt.root)
-    args = global_args(rt) ++ ["create", "--bundle", bundle] ++ create_flags(opts) ++ [id]
+
+    # crun's own errors would follow the container's stdio, so they get a
+    # log file of their own.
+    log = Path.join(rt.state_dir, "create-#{id}-#{System.unique_integer([:positive])}.log")
+
+    args =
+      global_args(rt) ++
+        ["--log", "file:" <> log, "create", "--bundle", bundle] ++ create_flags(opts) ++ [id]
 
     # crun hands its own stdio to the container. Detach it from the pipes
     # that go back to the BEAM, or the container would hold them open.
     script = ~s(out="$1"; shift; exec "$@" </dev/null >>"$out" 2>&1)
 
-    case MuonTrap.cmd("/bin/sh", ["-c", script, "sh", output, rt.crun | args], stderr_to_stdout: true) do
-      {_, 0} -> {:ok, :ok}
-      {out, status} -> {:error, error("create", status, out <> read_tail(output))}
-    end
-  end
+    try do
+      case MuonTrap.cmd("/bin/sh", ["-c", script, "sh", output, rt.crun | args],
+             stderr_to_stdout: true
+           ) do
+        {_, 0} ->
+          {:ok, :ok}
 
-  defp read_tail("/dev/null"), do: ""
+        {out, status} ->
+          message =
+            case File.read(log) do
+              {:ok, data} when data != "" -> data
+              _ -> out
+            end
 
-  defp read_tail(path) do
-    case File.read(path) do
-      {:ok, data} -> String.slice(data, -2048, 2048)
-      _ -> ""
+          {:error, error("create", status, message)}
+      end
+    after
+      File.rm(log)
     end
   end
 
@@ -259,9 +272,9 @@ defmodule Crunx.Runtime do
     name = String.upcase(signal)
 
     cond do
-      name =~ ~r/^\d+$/ -> name
-      name =~ ~r/^SIG[A-Z0-9+-]+$/ -> name
-      name =~ ~r/^[A-Z0-9+-]+$/ -> "SIG" <> name
+      name =~ ~r/\A[1-9]\d*\z/ -> name
+      name =~ ~r/\ASIG[A-Z][A-Z0-9]*([+-]\d+)?\z/ -> name
+      name =~ ~r/\A[A-Z][A-Z0-9]*([+-]\d+)?\z/ -> "SIG" <> name
       true -> raise ArgumentError, "invalid signal #{inspect(signal)}"
     end
   end
@@ -296,7 +309,8 @@ defmodule Crunx.Runtime do
     * `:into`, `:timeout`, `:stderr_to_stdout` (default `true`) - as for
       `MuonTrap.cmd/3`
   """
-  @spec exec(t(), id(), [String.t()], keyword()) :: {Collectable.t(), non_neg_integer() | :timeout}
+  @spec exec(t(), id(), [String.t()], keyword()) ::
+          {Collectable.t(), non_neg_integer() | :timeout}
   def exec(%__MODULE__{} = rt, id, [_ | _] = command, opts \\ []) do
     validate_id!(id)
     {cmd_opts, opts} = Keyword.split(opts, [:into, :timeout, :stderr_to_stdout])
@@ -361,7 +375,13 @@ defmodule Crunx.Runtime do
     end
   rescue
     e in ErlangError ->
-      {:error, %Error{command: Enum.join(args, " "), status: nil, message: Exception.message(e), reason: e.original}}
+      {:error,
+       %Error{
+         command: Enum.join(args, " "),
+         status: nil,
+         message: Exception.message(e),
+         reason: e.original
+       }}
   end
 
   defp ok_cmd(rt, id, args) do
@@ -383,8 +403,8 @@ defmodule Crunx.Runtime do
 
     reason =
       cond do
-        message =~ ~r/does not exist|No such file or directory.*status|not found/i and
-            command =~ ~r/^(state|kill|delete|start|pause|resume|ps|update)/ ->
+        message =~ ~r/does not exist|No such file or directory|not found/i and
+            command =~ ~r/^(state|kill|delete|start|pause|resume|ps|update|exec)/ ->
           :not_found
 
         message =~ "already exists" ->
@@ -406,7 +426,7 @@ defmodule Crunx.Runtime do
   """
   @spec validate_id!(term()) :: id()
   def validate_id!(id) do
-    if is_binary(id) and id =~ ~r/^[a-zA-Z0-9][a-zA-Z0-9_.+-]*$/ and byte_size(id) <= 128 do
+    if is_binary(id) and id =~ ~r/\A[a-zA-Z0-9][a-zA-Z0-9_.+-]*\z/ and byte_size(id) <= 128 do
       id
     else
       raise ArgumentError, "invalid container id #{inspect(id)}"

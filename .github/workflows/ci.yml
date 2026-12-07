@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      # No release to download a precompiled crun from on a branch
+      CRUNX_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config python3
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - run: mix format --check-formatted
+      # Unit tests as the runner's user, then everything as root: the
+      # container tests need it.
+      - run: mix test
+      - run: sudo -E env "PATH=$PATH" mix test
+
+  qemu:
+    runs-on: ubuntu-24.04
+    env:
+      CRUNX_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+      - name: Install build tools, qemu and fwup
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config python3 qemu-system-arm squashfs-tools
+          curl -fsSL -o fwup.deb https://github.com/fwup-home/fwup/releases/download/v1.16.0/fwup_1.16.0_amd64.deb
+          sudo dpkg -i fwup.deb
+      - run: mix archive.install hex nerves_bootstrap --force
+      - run: mix deps.get
+      - run: mix test --only qemu
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qemu-console
+          path: test/qemu/console.log

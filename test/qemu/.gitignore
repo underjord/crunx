@@ -1,0 +1,7 @@
+/_build/
+/deps/
+*.img
+*.fw
+erl_crash.dump
+/virtual-disk.img
+/console.log

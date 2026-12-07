@@ -85,20 +85,19 @@ defmodule Crunx.Container do
 
   use GenServer
 
-  alias Crunx.{Bundle, Cgroup, Runtime, Spec}
+  alias Crunx.{Cgroup, Launch, Runtime}
 
   require Logger
 
   @type server() :: GenServer.server()
   @type exit_status() :: non_neg_integer()
 
-  @cgroup_base "crunx"
   @kill_grace 5_000
 
   defstruct [
     :id,
+    :launch,
     :runtime,
-    :bundle,
     :daemon,
     :cgroup_mode,
     :cgroup_path,
@@ -107,8 +106,6 @@ defmodule Crunx.Container do
     :stop_signal,
     :stop_timeout,
     :exit_status_to_reason,
-    :rootfs,
-    :network,
     :started_at,
     :exit_status,
     buffer: :queue.new(),
@@ -121,6 +118,7 @@ defmodule Crunx.Container do
   ## Client API
 
   @doc false
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
     stop_timeout = Keyword.get(opts, :stop_timeout, 10_000)
 
@@ -161,12 +159,13 @@ defmodule Crunx.Container do
 
   Returns `{:ok, exit_status}`. A process killed by a signal has an exit
   status of 128 plus the signal number. The container process exits with
-  reason `:normal` afterwards.
+  reason `:normal` afterwards. Returns `{:error, :not_running}` if the
+  container process is already gone.
 
   Options: `:signal` and `:timeout` override `:stop_signal` and
   `:stop_timeout`.
   """
-  @spec stop(server(), keyword()) :: {:ok, exit_status()}
+  @spec stop(server(), keyword()) :: {:ok, exit_status()} | {:error, :not_running}
   def stop(server, opts \\ []) do
     timeout = if t = opts[:timeout], do: t + 2 * @kill_grace + 5_000, else: :infinity
     GenServer.call(server, {:stop, opts}, timeout)
@@ -334,72 +333,42 @@ defmodule Crunx.Container do
   def init(opts) do
     Process.flag(:trap_exit, true)
 
-    id = Runtime.validate_id!(Keyword.get_lazy(opts, :id, &random_id/0))
-    spec = Keyword.get(opts, :spec) || raise ArgumentError, "the :spec option is required"
-    cgroup_mode = resolve_cgroup_mode(Keyword.get(opts, :cgroup, :auto))
-    runtime = runtime(Keyword.get(opts, :runtime, []), cgroup_mode)
+    output = validate_output!(Keyword.get(opts, :output))
+    stop_signal = Runtime.signal_name(Keyword.get(opts, :stop_signal, "SIGTERM"))
 
-    state = %__MODULE__{
-      id: id,
-      runtime: runtime,
-      bundle: Path.join(Runtime.bundles_dir(runtime), id),
-      cgroup_mode: cgroup_mode,
-      cgroup_path: cgroup_path(cgroup_mode, id, spec),
-      output: validate_output!(Keyword.get(opts, :output)),
-      notify: Keyword.get(opts, :notify),
-      stop_signal: Runtime.signal_name(Keyword.get(opts, :stop_signal, "SIGTERM")),
-      stop_timeout: Keyword.get(opts, :stop_timeout, 10_000),
-      exit_status_to_reason: Keyword.get(opts, :exit_status_to_reason, &default_reason/1),
-      buffer_max: Keyword.get(opts, :output_buffer, 100)
-    }
-
-    Logger.metadata(crunx_id: id)
+    # Claim the ID before touching anything that belongs to it
+    id = Runtime.validate_id!(Keyword.get_lazy(opts, :id, &Launch.random_id/0))
 
     with :ok <- register(id),
-         :ok <- remove_stale(state),
-         {:ok, spec, state} <- prepare_rootfs(spec, state, Keyword.get(opts, :rootfs)),
-         {:ok, spec, state} <- prepare_network(spec, state, Keyword.get(opts, :network)),
-         spec = prepare_cgroup(spec, state),
-         :ok <- Bundle.write(state.bundle, spec),
-         {:ok, daemon} <- start_daemon(state, opts) do
-      {:ok, %{state | daemon: daemon, started_at: DateTime.utc_now()}}
-    else
-      {:error, reason, state} ->
-        cleanup(state)
-        {:stop, reason}
+         {:ok, launch} <- Launch.prepare(Keyword.put(opts, :id, id)),
+         {:ok, daemon} <- start_daemon(launch) do
+      # credo:disable-for-next-line Credo.Check.Warning.MissedMetadataKeyInLoggerConfig
+      Logger.metadata(crunx_id: launch.id)
 
-      {:error, reason} ->
-        cleanup(state)
-        {:stop, reason}
+      state = %__MODULE__{
+        id: launch.id,
+        launch: launch,
+        runtime: launch.runtime,
+        daemon: daemon,
+        cgroup_mode: launch.cgroup_mode,
+        cgroup_path: launch.cgroup_path,
+        output: output,
+        notify: Keyword.get(opts, :notify),
+        stop_signal: stop_signal,
+        stop_timeout: Keyword.get(opts, :stop_timeout, 10_000),
+        exit_status_to_reason: Keyword.get(opts, :exit_status_to_reason, &default_reason/1),
+        buffer_max: Keyword.get(opts, :output_buffer, 100),
+        started_at: DateTime.utc_now()
+      }
+
+      {:ok, state}
+    else
+      {:error, reason} -> {:stop, reason}
     end
   end
-
-  defp random_id(), do: "c" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
   defp default_reason(0), do: :normal
   defp default_reason(status), do: {:exit_status, status}
-
-  defp resolve_cgroup_mode(:auto), do: if(Cgroup.usable?(@cgroup_base), do: :muontrap, else: :none)
-  defp resolve_cgroup_mode(mode) when mode in [:muontrap, :crun, :none], do: mode
-  defp resolve_cgroup_mode(other), do: raise(ArgumentError, "invalid :cgroup #{inspect(other)}")
-
-  defp runtime(%Runtime{} = rt, mode), do: %{rt | cgroup_manager: cgroup_manager(mode)}
-
-  defp runtime(opts, mode) when is_list(opts),
-    do: Runtime.new(Keyword.put(opts, :cgroup_manager, cgroup_manager(mode)))
-
-  defp cgroup_manager(:crun), do: :cgroupfs
-  defp cgroup_manager(_), do: :disabled
-
-  defp cgroup_path(:none, _id, _spec), do: nil
-  defp cgroup_path(:muontrap, id, _spec), do: Path.join(@cgroup_base, id)
-
-  defp cgroup_path(:crun, id, spec) do
-    case Spec.get(spec, ["linux", "cgroupsPath"]) do
-      nil -> Path.join(@cgroup_base, id)
-      path -> String.trim_leading(path, "/")
-    end
-  end
 
   defp validate_output!(nil), do: nil
   defp validate_output!({:logger, level}) when is_atom(level), do: {:logger, level}
@@ -407,8 +376,8 @@ defmodule Crunx.Container do
   defp validate_output!(fun) when is_function(fun, 1), do: fun
   defp validate_output!(other), do: raise(ArgumentError, "invalid :output #{inspect(other)}")
 
-  # Containers started through Crunx are findable by ID. The registry isn't
-  # there when the :crunx application isn't started, which is fine.
+  # Containers are findable by ID. The registry isn't there when the :crunx
+  # application isn't started, which is fine.
   defp register(id) do
     if Process.whereis(Crunx.Registry) do
       case Registry.register(Crunx.Registry, id, nil) do
@@ -420,102 +389,33 @@ defmodule Crunx.Container do
     end
   end
 
-  # State left by an earlier container with this ID that wasn't cleaned up,
-  # e.g. because the BEAM was killed.
-  defp remove_stale(state) do
-    if File.exists?(Path.join(state.runtime.root, state.id)) do
-      _ = Runtime.delete(state.runtime, state.id, force: true)
-    end
-
-    :ok
-  end
-
-  defp prepare_rootfs(spec, state, nil), do: {:ok, spec, state}
-
-  defp prepare_rootfs(spec, state, path) when is_binary(path),
-    do: prepare_rootfs(spec, state, {Crunx.Rootfs.Directory, path})
-
-  defp prepare_rootfs(spec, state, {module, arg}) when is_atom(module) do
-    case module.prepare(state.id, arg) do
-      {:ok, path, provider_state} when is_binary(path) ->
-        {:ok, Spec.rootfs(spec, path), %{state | rootfs: {module, provider_state}}}
-
-      {:error, reason} ->
-        {:error, {:rootfs, reason}, state}
-    end
-  end
-
-  defp prepare_network(spec, state, nil), do: {:ok, spec, state}
-  defp prepare_network(spec, state, :host), do: prepare_network(spec, state, {Crunx.Network.Host, []})
-  defp prepare_network(spec, state, :none), do: prepare_network(spec, state, {Crunx.Network.None, []})
-
-  defp prepare_network(spec, state, {module, arg}) when is_atom(module) do
-    case module.configure(spec, state.id, arg) do
-      {:ok, spec, provider_state} ->
-        {:ok, spec, %{state | network: {module, provider_state}}}
-
-      {:error, reason} ->
-        {:error, {:network, reason}, state}
-    end
-  end
-
-  defp prepare_cgroup(spec, %{cgroup_mode: :crun, cgroup_path: path}),
-    do: Spec.cgroups_path(spec, "/" <> path)
-
-  defp prepare_cgroup(spec, _state), do: spec
-
-  defp start_daemon(state, opts) do
+  defp start_daemon(launch) do
     container = self()
-    args = Runtime.run_args(state.runtime, state.id, state.bundle, Keyword.get(opts, :run, []))
 
     daemon_opts =
       [
         stderr_to_stdout: true,
         logger_fun: fn line -> send(container, {:crunx_output, self(), line}) end,
-        exit_status_to_reason: &{:crunx_exit_status, &1},
-        delay_to_sigkill: @kill_grace
-      ] ++ muontrap_cgroup(state, Keyword.get(opts, :limits, %{}))
+        exit_status_to_reason: &{:shutdown, {:crunx_exit_status, &1}},
+        delay_to_sigkill: @kill_grace,
+        # MuonTrap.Daemon logs every exit, at error level if the status isn't
+        # 0. Whether a container exiting is worth a log line is for its owner
+        # to decide, so Crunx.Application filters on this metadata.
+        logger_metadata: [crunx_daemon: launch.id]
+      ] ++ launch.muontrap_opts
 
-    File.mkdir_p!(state.runtime.root)
-
-    case MuonTrap.Daemon.start_link(state.runtime.crun, args, daemon_opts) do
+    case MuonTrap.Daemon.start_link(launch.runtime.crun, launch.args, daemon_opts) do
       {:ok, daemon} ->
-        # The daemon logs every exit. Whether that's worth a log line is for
-        # the owner of this container to decide.
-        _ = Logger.put_process_level(daemon, :none)
         {:ok, daemon}
 
       {:error, reason} ->
+        Launch.cleanup(launch)
         {:error, {:muontrap, reason}}
     end
   catch
-    :exit, reason -> {:error, {:muontrap, reason}}
-  end
-
-  defp muontrap_cgroup(%{cgroup_mode: :muontrap, cgroup_path: path}, limits) do
-    # MuonTrap wants at least one controller with a cgroup. `pids.max = max`
-    # is the limit that isn't one.
-    limits = if map_size(limits) == 0, do: default_limits(), else: limits
-    [cgroup_path: path, cgroup: limits]
-  end
-
-  defp muontrap_cgroup(_state, limits) when map_size(limits) == 0, do: []
-
-  defp muontrap_cgroup(%{cgroup_mode: mode}, _limits) do
-    raise ArgumentError,
-          ":limits need cgroup: :muontrap, but the cgroup mode is #{inspect(mode)}. " <>
-            "With cgroup: :crun put limits in the spec with Crunx.Spec.resources/2."
-  end
-
-  defp default_limits() do
-    delegated = Cgroup.delegated_controllers()
-
-    cond do
-      "pids" in delegated -> %{pids_max: :max}
-      "memory" in delegated -> %{memory_max: :max}
-      "cpu" in delegated -> %{cpu_weight: 100}
-      true -> raise ArgumentError, "cgroup: :muontrap needs the pids, memory or cpu controller"
-    end
+    :exit, reason ->
+      Launch.cleanup(launch)
+      {:error, {:muontrap, reason}}
   end
 
   @impl GenServer
@@ -523,7 +423,9 @@ defmodule Crunx.Container do
 
   def handle_call(:info, _from, state) do
     info =
-      Map.take(state, [:id, :bundle, :cgroup_mode, :cgroup_path, :paused, :started_at, :runtime])
+      state
+      |> Map.take([:id, :cgroup_mode, :cgroup_path, :paused, :started_at, :runtime])
+      |> Map.put(:bundle, state.launch.bundle)
 
     {:reply, info, state}
   end
@@ -568,7 +470,8 @@ defmodule Crunx.Container do
   def handle_call(:stats, _from, %{cgroup_path: nil} = state),
     do: {:reply, {:error, :no_cgroup}, state}
 
-  def handle_call(:stats, _from, state), do: {:reply, {:ok, Cgroup.stats(state.cgroup_path)}, state}
+  def handle_call(:stats, _from, state),
+    do: {:reply, {:ok, Cgroup.stats(state.cgroup_path)}, state}
 
   def handle_call({:update, _}, _from, %{cgroup_mode: :none} = state),
     do: {:reply, {:error, :no_cgroup}, state}
@@ -625,7 +528,7 @@ defmodule Crunx.Container do
   end
 
   defp exit_status(:normal), do: 0
-  defp exit_status({:crunx_exit_status, status}), do: status
+  defp exit_status({:shutdown, {:crunx_exit_status, status}}), do: status
   # The daemon died without an exit status
   defp exit_status(_other), do: 255
 
@@ -634,16 +537,24 @@ defmodule Crunx.Container do
 
     {buffer, size} =
       cond do
-        state.buffer_max <= 0 -> {state.buffer, 0}
-        state.buffer_size < state.buffer_max -> {:queue.in(line, state.buffer), state.buffer_size + 1}
-        true -> {:queue.in(line, :queue.drop(state.buffer)), state.buffer_size}
+        state.buffer_max <= 0 ->
+          {state.buffer, 0}
+
+        state.buffer_size < state.buffer_max ->
+          {:queue.in(line, state.buffer), state.buffer_size + 1}
+
+        true ->
+          {:queue.in(line, :queue.drop(state.buffer)), state.buffer_size}
       end
 
     %{state | buffer: buffer, buffer_size: size}
   end
 
   defp dispatch_output(nil, _id, _line), do: :ok
-  defp dispatch_output({:logger, level}, _id, line), do: Logger.log(level, String.replace_invalid(line))
+
+  defp dispatch_output({:logger, level}, _id, line),
+    do: Logger.log(level, String.replace_invalid(line))
+
   defp dispatch_output({:send, pid}, id, line), do: send(pid, {:crunx, id, {:output, line}})
 
   defp dispatch_output(fun, _id, line) when is_function(fun, 1) do
@@ -709,28 +620,8 @@ defmodule Crunx.Container do
     for {pid, ref} <- state.waiters, do: send(pid, {:crunx_exit, ref, state.exit_status})
     if state.notify, do: send(state.notify, {:crunx, state.id, {:exit, state.exit_status}})
 
-    %{state | waiters: [], notify: nil, rootfs: nil, network: nil}
+    %{state | waiters: [], notify: nil}
   end
 
-  defp cleanup(state) do
-    # `crun run` removes its state when the container exits by itself. It
-    # can't when crun was killed, or when this is :crun mode and processes
-    # are left in the cgroup.
-    if File.exists?(Path.join(state.runtime.root, state.id)) do
-      _ = Runtime.delete(state.runtime, state.id, force: true)
-    end
-
-    Bundle.delete(state.bundle)
-    release(state.network, state.id)
-    release(state.rootfs, state.id)
-    :ok
-  end
-
-  defp release(nil, _id), do: :ok
-
-  defp release({module, provider_state}, id) do
-    module.release(id, provider_state)
-  rescue
-    e -> Logger.warning("crunx: #{inspect(module)}.release/2 raised: #{Exception.message(e)}")
-  end
+  defp cleanup(state), do: Launch.cleanup(state.launch)
 end

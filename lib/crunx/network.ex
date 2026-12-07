@@ -53,6 +53,8 @@ end
 defmodule Crunx.Network.None do
   @moduledoc """
   A new, empty network namespace: only a loopback interface, and it is down.
+  (Kernels with tunnel drivers built in also add their fallback devices such
+  as `sit0` to every namespace.)
 
   This is also what `Crunx.Spec.new/1` gives you without any provider.
   """
