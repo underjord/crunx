@@ -2,7 +2,7 @@ defmodule Crunx.MixProject do
   use Mix.Project
 
   @version "0.1.0-dev"
-  @source_url "https://github.com/TODO/crunx"
+  @source_url "https://github.com/underjord/crunx"
 
   def project do
     [
