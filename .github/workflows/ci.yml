@@ -12,7 +12,7 @@ jobs:
       # No release to download a precompiled crun from on a branch
       CRUNX_BUILD: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
         with:
           otp-version: "28"
@@ -31,11 +31,13 @@ jobs:
     env:
       CRUNX_BUILD: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      # The host's OTP major has to match the Nerves system's
+      # (nerves_system_qemu_aarch64 0.5.x ships OTP 29).
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: "28"
-          elixir-version: "1.19"
+          otp-version: "29"
+          elixir-version: "1.20"
       - name: Install build tools, qemu and fwup
         run: |
           sudo apt-get update
@@ -45,7 +47,7 @@ jobs:
       - run: mix archive.install hex nerves_bootstrap --force
       - run: mix deps.get
       - run: mix test --only qemu
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: qemu-console

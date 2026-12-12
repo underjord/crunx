@@ -232,7 +232,9 @@ The container tests in `test/integration` don't need an image. They bind
 mount the host's own `/bin`, `/lib` and `/usr` into an empty root filesystem,
 which works the same on a workstation and on a Nerves device. The qemu test
 builds the firmware in `test/qemu`, which embeds those test files, runs them
-at boot and reports on the console. It needs `qemu-system-aarch64` and `fwup`.
+at boot and reports on the console. It needs `qemu-system-aarch64`, `fwup`,
+the `nerves_bootstrap` archive and the same Erlang/OTP major version as
+`nerves_system_qemu_aarch64` (OTP 29 for 0.5.x).
 
 ## License
 
