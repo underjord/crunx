@@ -210,11 +210,11 @@ precompiled archive for your target or you ask for one:
 CRUNX_BUILD=1 mix compile
 ```
 
-That needs `make`, `cmake`, `python3`, `pkg-config`, `curl` or `wget`, and a C
-compiler with a static libc. Cross-compiling works by setting `CC`, which is
-what happens inside a Nerves project. Toolchains with musl additionally need
-`argp-standalone`, which isn't handled: use the precompiled executable there
-(it's static, so it runs on musl systems too).
+That needs `make`, `cmake`, `gperf`, `python3`, `pkg-config`, `curl` or `wget`,
+and a C compiler with a static libc. Cross-compiling works by setting `CC`,
+which is what happens inside a Nerves project. Toolchains with musl
+additionally need `argp-standalone`, which isn't handled: use the precompiled
+executable there (it's static, so it runs on musl systems too).
 
 Releasing: `scripts/precompile.sh` builds the archives for all targets (the
 `precompile` workflow does this for a tag and attaches them to the GitHub

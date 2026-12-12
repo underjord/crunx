@@ -5,7 +5,7 @@
 #
 # Meant for CI on x86_64 Debian/Ubuntu. It needs:
 #
-#   apt-get install build-essential cmake pkg-config python3 curl xz-utils \
+#   apt-get install build-essential cmake gperf pkg-config python3 curl xz-utils \
 #     gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
 #     gcc-riscv64-linux-gnu g++-riscv64-linux-gnu
 #

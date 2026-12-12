@@ -36,6 +36,7 @@
     "crunx",
     "ebusy",
     "erofs",
+    "gperf",
     "ipvlan",
     "kcore",
     "libcap",

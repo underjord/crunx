@@ -17,7 +17,7 @@ jobs:
         with:
           otp-version: "28"
           elixir-version: "1.19"
-      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake pkg-config python3
+      - run: sudo apt-get update && sudo apt-get install -y build-essential cmake gperf pkg-config python3
       - run: mix deps.get
       - run: mix compile --warnings-as-errors
       - run: mix format --check-formatted
@@ -39,7 +39,7 @@ jobs:
       - name: Install build tools, qemu and fwup
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config python3 qemu-system-arm squashfs-tools
+          sudo apt-get install -y build-essential cmake gperf pkg-config python3 qemu-system-arm squashfs-tools
           curl -fsSL -o fwup.deb https://github.com/fwup-home/fwup/releases/download/v1.16.0/fwup_1.16.0_amd64.deb
           sudo dpkg -i fwup.deb
       - run: mix archive.install hex nerves_bootstrap --force

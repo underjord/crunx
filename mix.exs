@@ -48,9 +48,9 @@ defmodule Crunx.MixProject do
     """
     Building crun from source failed. This only happens when there is no
     precompiled crun for your target or CRUNX_BUILD=1 is set. A source build
-    needs make, cmake, python3, pkg-config, curl or wget, and a C compiler
-    with a static libc. See the "Building crun from source" section of the
-    README.
+    needs make, cmake, gperf, python3, pkg-config, curl or wget, and a C
+    compiler with a static libc. See the "Building crun from source" section
+    of the README.
     """
   end
 

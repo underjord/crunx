@@ -11,7 +11,7 @@
 #   CFLAGS         extra compiler flags (Nerves passes sysroot flags here)
 #
 # Host tools needed for a source build: make, a C compiler with a static libc,
-# cmake, python3, pkg-config, tar (with xz), sha256sum and curl or wget.
+# cmake, gperf, python3, pkg-config, tar (with xz), sha256sum and curl or wget.
 
 CRUN_VERSION = 1.31
 CRUN_SHA256 = 17d04ba159fada1f1300a36b8afe869afb38bf1bbda28da052e83bb4bee20108
